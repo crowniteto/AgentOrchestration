@@ -1,11 +1,23 @@
 """Configuration management module."""
 
-import os
 import json
+import os
 from typing import Any, Dict, Optional
 
 
+class ConfigParseError(Exception):
+    """Raised when a config file cannot be parsed, with path context."""
+    def __init__(self, path: str, message: str):
+        self.path = path
+        super().__init__(f"Config parse error in {path}: {message}")
+
+
 class Config:
+    # Issue #2588: Allow literal underscores in override keys by supporting
+    # a double-underscore escape: AO_key__name maps to "key_name" (literal underscore)
+    # rather than the default "key.name" (nested dot). Single underscore still maps to dot.
+    _ESCAPED_UNDERSCORE = "__"
+
     def __init__(self, config_path: Optional[str] = None):
         self._data: Dict[str, Any] = {}
         if config_path:
@@ -13,15 +25,49 @@ class Config:
         self._load_env_overrides()
 
     def load(self, path: str) -> None:
-        with open(path) as f:
-            self._data = json.load(f)
+        # Issue #2600: Report JSON parse failures with path context
+        try:
+            with open(path) as f:
+                raw = f.read()
+            self._data = json.loads(raw)
+        except json.JSONDecodeError as e:
+            raise ConfigParseError(
+                path,
+                f"JSON parse error at line {e.lineno}, column {e.colno}: {e.msg}"
+            ) from e
+        except FileNotFoundError:
+            raise ConfigParseError(path, "File not found")
+        except PermissionError:
+            raise ConfigParseError(path, "Permission denied")
 
     def _load_env_overrides(self) -> None:
         prefix = "AO_"
         for key, value in os.environ.items():
             if key.startswith(prefix):
-                config_key = key[len(prefix):].lower().replace("_", ".")
+                config_key = key[len(prefix):].lower()
+                # Issue #2588: Support literal underscores in override keys
+                # Double underscore (__) is treated as a literal underscore
+                # Single underscore is treated as a dot (nested key)
+                config_key = self._env_key_to_config_key(config_key)
                 self._set_nested(config_key, value)
+
+    def _env_key_to_config_key(self, env_key: str) -> str:
+        """Convert environment variable key to config key.
+
+        Rules:
+        - Double underscore (__) → literal underscore in key name
+        - Single underscore (_) → dot separator (nested key)
+        Example: AO_server__host → server_host (flat key with underscore)
+                 AO_server_host → server.host (nested key)
+        """
+        # First, replace double underscores with a placeholder
+        placeholder = "\x00UNDERSCORE\x00"
+        result = env_key.replace(self._ESCAPED_UNDERSCORE, placeholder)
+        # Then replace single underscores with dots
+        result = result.replace("_", ".")
+        # Finally, restore literal underscores
+        result = result.replace(placeholder, "_")
+        return result
 
     def _set_nested(self, key: str, value: Any) -> None:
         parts = key.split(".")
@@ -49,115 +95,3 @@ class Config:
 
     def to_dict(self) -> Dict:
         return self._data
-
-# 2019-03-14T15:29:32 update
-
-# 2019-05-06T15:01:41 update
-
-# 2019-07-12T09:57:32 update
-
-# 2019-08-30T16:15:51 update
-
-# 2019-08-30T19:29:48 update
-
-# 2019-11-29T18:40:08 update
-
-# 2020-01-06T17:10:44 update
-
-# 2020-01-23T10:35:15 update
-
-# 2020-04-27T16:39:24 update
-
-# 2020-05-26T16:41:05 update
-
-# 2020-07-19T11:00:28 update
-
-# 2021-02-26T14:06:47 update
-
-# 2021-04-25T15:41:25 update
-
-# 2021-05-03T10:13:52 update
-
-# 2021-05-25T19:02:26 update
-
-# 2021-07-20T13:34:30 update
-
-# 2021-09-23T13:29:24 update
-
-# 2021-11-12T13:25:31 update
-
-# 2022-01-07T11:55:24 update
-
-# 2022-03-08T17:13:29 update
-
-# 2022-03-09T12:33:27 update
-
-# 2022-03-24T14:25:02 update
-
-# 2022-04-12T20:49:22 update
-
-# 2022-04-13T15:58:33 update
-
-# 2022-06-03T19:19:58 update
-
-# 2022-09-27T19:11:22 update
-
-# 2022-11-16T19:38:41 update
-
-# 2022-12-19T10:51:08 update
-
-# 2022-12-24T10:03:34 update
-
-# 2023-01-05T20:57:10 update
-
-# 2023-02-02T10:54:16 update
-
-# 2023-02-07T11:41:49 update
-
-# 2023-02-24T17:40:44 update
-
-# 2023-03-31T13:02:20 update
-
-# 2023-05-29T19:56:24 update
-
-# 2023-09-16T09:50:57 update
-
-# 2023-11-22T08:33:39 update
-
-# 2023-12-28T20:23:43 update
-
-# 2024-02-19T11:33:12 update
-
-# 2024-05-09T14:00:07 update
-
-# 2024-06-28T11:57:44 update
-
-# 2024-09-05T13:13:46 update
-
-# 2024-09-06T09:08:29 update
-
-# 2024-09-08T20:18:45 update
-
-# 2024-10-09T08:26:36 update
-
-# 2024-11-28T15:26:38 update
-
-# 2024-12-04T19:45:11 update
-
-# 2025-03-07T15:33:54 update
-
-# 2025-07-11T11:44:03 update
-
-# 2025-08-06T12:39:27 update
-
-# 2025-09-17T08:36:34 update
-
-# 2025-10-08T10:41:39 update
-
-# 2025-10-20T15:13:02 update
-
-# 2026-01-12T19:44:27 update
-
-# 2026-02-06T14:54:33 update
-
-# 2026-04-10T20:09:37 update

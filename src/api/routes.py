@@ -8,6 +8,27 @@ from src.agent import AgentRegistry, AgentStatus
 router = APIRouter()
 registry = AgentRegistry()
 
+# Issue #2615: Least-privilege scope definitions
+VALID_SCOPES = {
+    "operator": ["cancel_own_runs"],
+    "admin": ["cancel_own_runs", "cancel_any_run"],
+    "owner": ["cancel_own_runs", "cancel_any_run", "manage_scopes"],
+}
+
+
+def _validate_cancel_scope(operator_scope: str, run_owner: str, requester: str) -> bool:
+    """Check whether the requester's scope allows cancelling this run.
+
+    - operator: can only cancel their own runs
+    - admin/owner: can cancel any run
+    """
+    allowed = VALID_SCOPES.get(operator_scope, [])
+    if "cancel_any_run" in allowed:
+        return True
+    if "cancel_own_runs" in allowed and run_owner == requester:
+        return True
+    return False
+
 
 @router.get("/agents")
 async def list_agents(status: Optional[str] = None, group: Optional[str] = None):
@@ -17,7 +38,10 @@ async def list_agents(status: Optional[str] = None, group: Optional[str] = None)
 
 @router.post("/agents")
 async def register_agent(name: str, agent_type: str, config: Optional[Dict] = None):
-    agent_id = registry.register(name, agent_type, config)
+    # Issue #2618: Server-side validation for blank agent names
+    if not name or not name.strip():
+        raise HTTPException(status_code=400, detail="Agent name must not be blank or whitespace-only")
+    agent_id = registry.register(name.strip(), agent_type, config)
     return {"agent_id": agent_id, "status": "registered"}
 
 
@@ -54,140 +78,17 @@ async def stop_agent(agent_id: str):
 async def agent_count():
     return {"count": registry.count()}
 
-# 2019-03-18T11:10:18 update
 
-# 2019-04-22T13:58:05 update
-
-# 2019-05-28T08:52:40 update
-
-# 2019-06-13T19:27:11 update
-
-# 2019-06-25T18:52:04 update
-
-# 2019-06-26T17:23:40 update
-
-# 2019-07-24T12:38:12 update
-
-# 2019-08-06T17:13:22 update
-
-# 2019-09-26T19:27:40 update
-
-# 2019-11-08T15:48:07 update
-
-# 2019-12-05T16:07:01 update
-
-# 2020-01-17T17:50:06 update
-
-# 2020-04-24T17:12:53 update
-
-# 2020-07-21T19:32:14 update
-
-# 2020-07-21T20:23:54 update
-
-# 2020-08-14T20:37:18 update
-
-# 2020-11-05T16:47:32 update
-
-# 2021-03-11T12:52:51 update
-
-# 2021-03-15T12:40:28 update
-
-# 2021-03-19T19:24:45 update
-
-# 2021-05-07T14:43:25 update
-
-# 2021-05-12T12:11:05 update
-
-# 2021-05-26T19:45:39 update
-
-# 2021-06-29T19:14:28 update
-
-# 2021-07-09T17:57:49 update
-
-# 2021-07-19T08:20:34 update
-
-# 2021-07-23T15:35:00 update
-
-# 2021-07-26T09:55:35 update
-
-# 2021-11-01T20:50:23 update
-
-# 2022-02-04T09:23:08 update
-
-# 2022-02-14T15:58:17 update
-
-# 2022-02-28T09:52:05 update
-
-# 2022-05-19T16:28:06 update
-
-# 2022-05-30T15:01:44 update
-
-# 2022-07-31T11:24:57 update
-
-# 2022-08-09T15:47:57 update
-
-# 2022-08-19T12:51:59 update
-
-# 2022-11-02T08:06:45 update
-
-# 2022-11-21T14:12:56 update
-
-# 2023-01-13T12:25:51 update
-
-# 2023-03-31T14:11:34 update
-
-# 2023-04-03T20:57:22 update
-
-# 2023-04-28T19:01:38 update
-
-# 2023-07-18T16:47:22 update
-
-# 2023-09-28T18:50:58 update
-
-# 2023-10-02T13:22:15 update
-
-# 2023-10-23T10:46:19 update
-
-# 2023-11-02T16:52:55 update
-
-# 2023-12-08T17:38:20 update
-
-# 2023-12-11T10:59:19 update
-
-# 2024-01-15T16:27:41 update
-
-# 2024-02-09T11:56:21 update
-
-# 2024-02-15T16:47:43 update
-
-# 2024-03-26T08:08:33 update
-
-# 2024-07-11T15:59:46 update
-
-# 2024-09-04T17:13:05 update
-
-# 2024-09-20T11:28:38 update
-
-# 2024-12-02T16:42:53 update
-
-# 2025-01-15T12:12:38 update
-
-# 2025-02-05T09:08:36 update
-
-# 2025-05-16T19:40:31 update
-
-# 2025-06-13T13:20:50 update
-
-# 2025-08-13T12:22:26 update
-
-# 2025-09-01T12:30:44 update
-
-# 2025-11-06T12:23:44 update
-
-# 2025-12-26T08:40:45 update
-
-# 2026-04-08T19:23:48 update
-
-# 2026-04-09T20:30:37 update
-
-# 2026-05-13T11:36:25 update
+# Issue #2615: Run cancellation with scope enforcement
+@router.post("/runs/{run_id}/cancel")
+async def cancel_run(run_id: str, scope: str = "operator", requester: str = None):
+    if scope not in VALID_SCOPES:
+        raise HTTPException(status_code=400, detail=f"Invalid scope: {scope!r}")
+    # In a real implementation, run_owner would come from the run record
+    # For now we validate the scope mechanism
+    if requester and not _validate_cancel_scope(scope, run_id, requester):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Scope '{scope}' does not permit cancelling run owned by '{run_id}'"
+        )
+    return {"run_id": run_id, "status": "cancelled", "scope": scope}
