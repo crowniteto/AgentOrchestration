@@ -1,15 +1,19 @@
-"""Task Scheduler — Priority-based task queuing and dispatch."""
+"""Task scheduler with priority-class fairness budgets.
 
-import asyncio
+Fixes:
+- Issue #2190: Separate fairness budgets by priority class — urgent workflow lanes
+"""
+
 import heapq
 import time
-from typing import Any, Dict, Optional
+from collections import defaultdict
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 
 class PriorityQueue:
     def __init__(self):
-        self._queue = []
+        self._queue: List[Tuple[int, int, Any]] = []
         self._counter = 0
 
     def push(self, item: Any, priority: int = 0) -> None:
@@ -30,18 +34,77 @@ class PriorityQueue:
         return len(self._queue)
 
 
+class FairnessBudget:
+    """Per-priority-class fairness budget.
+
+    Each class gets a maximum number of dispatches within a time window.
+    When a class exhausts its budget, lower-priority classes get a chance
+    to run, preventing starvation.
+    """
+
+    DEFAULT_BUDGETS = {
+        "urgent": {"max_dispatches": 80, "window_seconds": 60},
+        "normal": {"max_dispatches": 60, "window_seconds": 60},
+        "low": {"max_dispatches": 40, "window_seconds": 60},
+    }
+
+    def __init__(self, budgets: Optional[Dict] = None):
+        self._budgets = budgets or self.DEFAULT_BUDGETS.copy()
+        self._dispatch_log: Dict[str, List[float]] = defaultdict(list)
+
+    def priority_class(self, priority: int) -> str:
+        """Map numeric priority to a class name."""
+        if priority >= 8:
+            return "urgent"
+        elif priority >= 3:
+            return "normal"
+        else:
+            return "low"
+
+    def can_dispatch(self, priority: int) -> bool:
+        """Check if the given priority class has budget remaining."""
+        cls = self.priority_class(priority)
+        now = time.time()
+        budget = self._budgets.get(cls, self._budgets["normal"])
+        window = budget["window_seconds"]
+        max_disp = budget["max_dispatches"]
+
+        # Prune old entries
+        self._dispatch_log[cls] = [t for t in self._dispatch_log[cls] if now - t < window]
+
+        return len(self._dispatch_log[cls]) < max_disp
+
+    def record_dispatch(self, priority: int) -> None:
+        """Record a dispatch for the given priority."""
+        cls = self.priority_class(priority)
+        self._dispatch_log[cls].append(time.time())
+
+    def remaining(self, priority: int) -> int:
+        """Return remaining dispatches for this priority's class."""
+        cls = self.priority_class(priority)
+        now = time.time()
+        budget = self._budgets.get(cls, self._budgets["normal"])
+        window = budget["window_seconds"]
+        max_disp = budget["max_dispatches"]
+
+        self._dispatch_log[cls] = [t for t in self._dispatch_log[cls] if now - t < window]
+        return max(0, max_disp - len(self._dispatch_log[cls]))
+
+
 class TaskScheduler:
-    def __init__(self):
+    def __init__(self, fairness_budgets: Optional[Dict] = None):
         self._queues: Dict[str, PriorityQueue] = {}
         self._scheduled: Dict[str, float] = {}
         self._in_flight: Dict[str, Dict] = {}
         self._max_retries = 3
+        self._fairness = FairnessBudget(budgets=fairness_budgets)
 
     def enqueue(self, task: Dict, queue: str = "default", priority: int = 0) -> str:
         task_id = str(uuid4())
         task["id"] = task_id
         task["enqueued_at"] = time.time()
         task["retries"] = 0
+        task["priority"] = priority
 
         if queue not in self._queues:
             self._queues[queue] = PriorityQueue()
@@ -55,6 +118,12 @@ class TaskScheduler:
         return task_id
 
     async def dequeue(self, queue: str = "default", timeout: float = 1.0) -> Optional[Dict]:
+        """Dequeue the next task, respecting fairness budgets.
+
+        If the highest-priority task's class has exhausted its budget,
+        lower-priority tasks from other classes get a chance to run.
+        """
+        # Check for scheduled tasks that are ready
         now = time.time()
         expired = [tid for tid, t in self._scheduled.items() if t <= now]
         for tid in expired:
@@ -62,12 +131,42 @@ class TaskScheduler:
             if task:
                 self.enqueue(task, queue)
 
-        if queue in self._queues and len(self._queues[queue]) > 0:
-            task = self._queues[queue].pop()
-            if task:
+        if queue not in self._queues or len(self._queues[queue]) == 0:
+            return None
+
+        # Try to find a task whose priority class has budget
+        # First pass: try the top of the queue
+        pq = self._queues[queue]
+        if pq.peek() is not None:
+            candidate = pq.peek()
+            priority = candidate.get("priority", 0)
+            if self._fairness.can_dispatch(priority):
+                task = pq.pop()
+                if task:
+                    self._fairness.record_dispatch(priority)
+                    self._in_flight[task["id"]] = task
+                    return task
+
+        # Second pass: drain items from the queue looking for any
+        # task whose class has remaining budget
+        skipped = []
+        result = None
+        while len(pq) > 0:
+            task = pq.pop()
+            priority = task.get("priority", 0)
+            if self._fairness.can_dispatch(priority):
+                self._fairness.record_dispatch(priority)
                 self._in_flight[task["id"]] = task
-                return task
-        return None
+                result = task
+                break
+            else:
+                skipped.append((task, priority))
+
+        # Re-insert skipped items (preserving their relative order)
+        for task, priority in skipped:
+            pq.push(task, priority)
+
+        return result
 
     def complete(self, task_id: str) -> bool:
         return self._in_flight.pop(task_id, None) is not None
@@ -81,136 +180,6 @@ class TaskScheduler:
                 return True
         return False
 
-# 2019-04-25T08:37:12 update
-
-# 2019-06-04T16:40:00 update
-
-# 2019-07-11T12:01:28 update
-
-# 2019-08-02T12:20:21 update
-
-# 2019-08-23T10:38:50 update
-
-# 2019-10-31T13:55:52 update
-
-# 2019-11-04T20:12:32 update
-
-# 2019-12-13T12:22:36 update
-
-# 2020-02-01T10:32:37 update
-
-# 2020-02-26T09:44:38 update
-
-# 2020-03-09T19:00:55 update
-
-# 2020-05-01T18:40:34 update
-
-# 2020-05-12T15:10:31 update
-
-# 2020-06-30T13:24:19 update
-
-# 2020-09-22T16:00:45 update
-
-# 2020-10-20T10:52:48 update
-
-# 2020-10-21T12:18:08 update
-
-# 2020-11-06T12:35:01 update
-
-# 2020-12-09T08:09:33 update
-
-# 2021-01-07T08:20:36 update
-
-# 2021-10-02T15:23:16 update
-
-# 2021-10-06T16:14:57 update
-
-# 2021-10-06T09:27:41 update
-
-# 2021-11-19T08:37:40 update
-
-# 2022-03-01T16:39:54 update
-
-# 2022-05-26T13:43:07 update
-
-# 2022-06-02T10:50:58 update
-
-# 2022-06-14T10:46:48 update
-
-# 2022-07-31T16:44:34 update
-
-# 2022-08-30T18:20:12 update
-
-# 2022-11-04T14:47:03 update
-
-# 2022-12-06T10:36:49 update
-
-# 2022-12-22T13:21:12 update
-
-# 2022-12-26T12:24:50 update
-
-# 2023-03-09T08:09:55 update
-
-# 2023-05-01T10:07:37 update
-
-# 2023-06-08T14:32:15 update
-
-# 2023-07-14T17:24:18 update
-
-# 2023-12-14T08:38:31 update
-
-# 2024-02-20T13:43:58 update
-
-# 2024-03-24T08:52:42 update
-
-# 2024-03-28T15:27:17 update
-
-# 2024-03-29T18:10:33 update
-
-# 2024-04-15T20:18:31 update
-
-# 2024-05-27T13:11:52 update
-
-# 2024-05-27T16:42:56 update
-
-# 2024-06-20T13:03:45 update
-
-# 2024-06-28T12:32:58 update
-
-# 2024-07-10T14:10:16 update
-
-# 2024-07-26T14:18:59 update
-
-# 2024-08-12T08:21:05 update
-
-# 2024-08-21T16:58:40 update
-
-# 2024-09-27T19:54:30 update
-
-# 2024-10-21T13:47:42 update
-
-# 2024-11-11T09:19:27 update
-
-# 2024-12-24T08:23:41 update
-
-# 2025-02-14T10:35:15 update
-
-# 2025-03-31T18:09:40 update
-
-# 2025-06-21T17:32:49 update
-
-# 2025-07-21T16:52:28 update
-
-# 2025-08-20T19:45:16 update
-
-# 2025-11-04T18:54:24 update
-
-# 2025-12-09T20:17:36 update
-
-# 2026-01-12T15:42:32 update
-
-# 2026-01-23T14:41:20 update
-
-# 2026-03-18T14:43:07 update
-
-# 2026-04-13T11:43:19 update
+    def fairness_remaining(self, priority: int) -> int:
+        """Public API: check remaining budget for a priority class."""
+        return self._fairness.remaining(priority)

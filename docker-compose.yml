@@ -1,0 +1,28 @@
+version: "3.8"
+services:
+  agent:
+    build: .
+    environment:
+      - APP_DEBUG=false
+    volumes:
+      - agent-data:/data
+  sidecar-logger:
+    build:
+      context: .
+      dockerfile: Dockerfile.sidecar
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,size=64m
+    environment:
+      - LOG_LEVEL=INFO
+  sidecar-monitor:
+    build:
+      context: .
+      dockerfile: Dockerfile.sidecar
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,size=32m
+    environment:
+      - MONITOR_PORT=9090
+volumes:
+  agent-data:
