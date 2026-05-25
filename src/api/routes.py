@@ -10,9 +10,13 @@ registry = AgentRegistry()
 
 
 @router.get("/agents")
-async def list_agents(status: Optional[str] = None, group: Optional[str] = None):
+async def list_agents(status: Optional[str] = None, group: Optional[str] = None,
+                      include_disabled: bool = False):
+    """List agents. Disabled/terminated are excluded by default (fixes #4210).
+    Set include_disabled=true to include all statuses."""
     status_filter = AgentStatus(status) if status else None
-    return {"agents": registry.list(status=status_filter, group=group)}
+    return {"agents": registry.list(status=status_filter, group=group,
+                                      include_disabled=include_disabled)}
 
 
 @router.post("/agents")
@@ -50,9 +54,17 @@ async def stop_agent(agent_id: str):
     return {"status": "stopped"}
 
 
+@router.post("/agents/{agent_id}/disable")
+async def disable_agent(agent_id: str):
+    """Disable an agent, removing it from capability discovery."""
+    if not registry.disable(agent_id):
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return {"status": "disabled"}
+
+
 @router.get("/agents/count")
-async def agent_count():
-    return {"count": registry.count()}
+async def agent_count(include_disabled: bool = False):
+    return {"count": registry.count(include_disabled=include_disabled)}
 
 # 2019-03-18T11:10:18 update
 

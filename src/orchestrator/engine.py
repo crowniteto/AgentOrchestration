@@ -54,6 +54,11 @@ class OrchestrationEngine:
             agent = self.registry.get(agent_id)
             if not agent:
                 raise ValueError(f"Agent {agent_id} not found")
+            if agent["status"] in (AgentStatus.DISABLED.value, AgentStatus.TERMINATED.value):
+                raise ValueError(
+                    f"Agent {agent_id} is {agent['status']}; cannot execute tasks")
+
+
 
             self.registry.update_status(agent_id, AgentStatus.RUNNING)
             result = await asyncio.wait_for(

@@ -14,6 +14,7 @@ class AgentStatus(Enum):
     STOPPED = "stopped"
     FAILED = "failed"
     TERMINATED = "terminated"
+    DISABLED = "disabled"
 
 
 class AgentRegistry:
@@ -45,10 +46,23 @@ class AgentRegistry:
     def get(self, agent_id: str) -> Optional[Dict[str, Any]]:
         return self._agents.get(agent_id)
 
-    def list(self, status: Optional[AgentStatus] = None, group: Optional[str] = None) -> List[Dict[str, Any]]:
-        agents = self._agents.values()
+    def list(self, status: Optional[AgentStatus] = None, group: Optional[str] = None,
+            include_disabled: bool = False) -> List[Dict[str, Any]]:
+        """List registered agents.
+
+        By default, agents with status 'disabled' or 'terminated' are excluded
+        from listings to avoid leaking inactive entries in capability discovery
+        (fixes #4210). Set include_disabled=True to include all statuses.
+
+        When an explicit status filter is provided, only that status is returned
+        (regardless of include_disabled).
+        """
+        agents = list(self._agents.values())
         if status:
             agents = [a for a in agents if a["status"] == status.value]
+        elif not include_disabled:
+            _excluded = {AgentStatus.DISABLED.value, AgentStatus.TERMINATED.value}
+            agents = [a for a in agents if a["status"] not in _excluded]
         if group:
             agent_ids = self._index.get(group, [])
             agents = [a for a in agents if a["id"] in agent_ids]
@@ -61,6 +75,10 @@ class AgentRegistry:
         self._agents[agent_id]["updated_at"] = time.time()
         return True
 
+    def disable(self, agent_id: str) -> bool:
+        """Disable an agent, removing it from capability discovery listings."""
+        return self.update_status(agent_id, AgentStatus.DISABLED)
+
     def delete(self, agent_id: str) -> bool:
         if agent_id not in self._agents:
             return False
@@ -70,8 +88,12 @@ class AgentRegistry:
             self._index[group].remove(agent_id)
         return True
 
-    def count(self) -> int:
-        return len(self._agents)
+    def count(self, include_disabled: bool = False) -> int:
+        """Count registered agents, excluding disabled/terminated by default."""
+        if include_disabled:
+            return len(self._agents)
+        _excluded = {AgentStatus.DISABLED.value, AgentStatus.TERMINATED.value}
+        return sum(1 for a in self._agents.values() if a["status"] not in _excluded)
 
 # 2019-01-29T11:24:49 update
 
