@@ -14,6 +14,7 @@ class AgentStatus(Enum):
     STOPPED = "stopped"
     FAILED = "failed"
     TERMINATED = "terminated"
+    DISABLED = "disabled"
 
 
 class AgentRegistry:
@@ -45,10 +46,14 @@ class AgentRegistry:
     def get(self, agent_id: str) -> Optional[Dict[str, Any]]:
         return self._agents.get(agent_id)
 
-    def list(self, status: Optional[AgentStatus] = None, group: Optional[str] = None) -> List[Dict[str, Any]]:
-        agents = self._agents.values()
+    def list(self, status: Optional[AgentStatus] = None, group: Optional[str] = None,
+            include_disabled: bool = False) -> List[Dict[str, Any]]:
+        agents = list(self._agents.values())
         if status:
             agents = [a for a in agents if a["status"] == status.value]
+        elif not include_disabled:
+            _excluded = {AgentStatus.DISABLED.value, AgentStatus.TERMINATED.value}
+            agents = [a for a in agents if a["status"] not in _excluded]
         if group:
             agent_ids = self._index.get(group, [])
             agents = [a for a in agents if a["id"] in agent_ids]
