@@ -52,7 +52,27 @@ async def stop_agent(agent_id: str):
 
 @router.get("/agents/count")
 async def agent_count():
-    return {"count": registry.count()}
+ return {"count": registry.count()}
+
+
+@router.get("/workflows/{workflow_id}/status")
+async def get_workflow_status_endpoint(workflow_id: str, expanded: bool = False):
+    """Bounded workflow status endpoint.
+
+    Guards lifecycle transitions and bounds response size for
+    large expanded graphs. Fixes #4972.
+    """
+    from src.orchestrator import TransitionGuard, WorkflowStatusResponse, get_workflow_status
+    from src.orchestrator.workflow import WorkflowManager
+
+    mgr = WorkflowManager()
+    guard = TransitionGuard()
+    builder = WorkflowStatusResponse()
+
+    resp = get_workflow_status(mgr, workflow_id, guard, builder, expanded=expanded)
+    if "error" in resp:
+        raise HTTPException(status_code=404, detail=resp["error"])
+    return resp
 
 # 2019-03-18T11:10:18 update
 

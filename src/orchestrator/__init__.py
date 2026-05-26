@@ -3,8 +3,16 @@
 from .engine import OrchestrationEngine
 from .scheduler import TaskScheduler
 from .workflow import WorkflowManager
+from .status import TransitionGuard, WorkflowStatusResponse, get_workflow_status
 
-__all__ = ["OrchestrationEngine", "TaskScheduler", "WorkflowManager"]
+__all__ = [
+    "OrchestrationEngine",
+    "TaskScheduler",
+    "WorkflowManager",
+    "TransitionGuard",
+    "WorkflowStatusResponse",
+    "get_workflow_status",
+]
 
 # 2019-07-01T16:04:27 update
 
